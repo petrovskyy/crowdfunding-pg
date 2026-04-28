@@ -1,0 +1,115 @@
+# =============================================================================
+# pg-skip — root .gitignore
+#
+# Submodule .gitignore files exist for:
+#   aws/terraform/.gitignore  — terraform.tfstate, terraform.tfvars, .terraform/
+#   loadgen/.gitignore        — gradle build outputs
+# Anything below is repo-wide.
+# =============================================================================
+
+# ---- OS junk ---------------------------------------------------------------
+.DS_Store
+._*
+Thumbs.db
+
+# ---- IDE / editor ----------------------------------------------------------
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+.project
+.settings/
+.classpath
+
+# ---- Claude Code / AI tooling ---------------------------------------------
+.claude/
+.aider*
+.cursor/
+
+# ---- Test run artefacts ---------------------------------------------------
+# Each run produces a directory under runs/ with Gatling reports, observability
+# CSVs, PI exports, etc. These can be tens of MB per run and contain RDS
+# endpoints (not secret, but noisy) — keep them local.
+runs/
+
+# ---- Java / Gradle --------------------------------------------------------
+build/
+.gradle/
+target/
+out/
+bin/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.war
+*.ear
+
+# ---- Python ---------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# ---- Node (in case any tooling pulls it in) -------------------------------
+node_modules/
+
+# ---- Terraform (root + per-module overrides) ------------------------------
+# aws/terraform/.gitignore handles its own state. These are extra safety.
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
+crash.log
+crash.*.log
+plan.bin
+*.plan
+
+# Per-user variable files anywhere in the tree.
+**/terraform.tfvars
+**/terraform.tfvars.json
+**/*.auto.tfvars
+**/*.auto.tfvars.json
+
+# ---- Helm -----------------------------------------------------------------
+**/charts/*/charts/
+**/charts/*/Chart.lock
+
+# ---- Docker / build artefacts ---------------------------------------------
+*.tar
+*.tgz
+*.tar.gz
+
+# ---- Logs -----------------------------------------------------------------
+*.log
+*.log.*
+
+# ---- Local environment files ---------------------------------------------
+.env
+.env.*
+!.env.example
+
+# ---- AWS / cloud creds (paranoia layer — none of these should ever exist) -
+.aws/
+credentials
+*.pem
+*.key
+*.p12
+*.pfx
+kubeconfig
+kubeconfig.*
+
+# ---- Conversation / transcript exports -----------------------------------
+# The 687KB transcript currently in aws/ is gitignored explicitly. Any future
+# export named with the unicode "❯" prefix or "*system design task*" will be
+# picked up by these globs.
+aws/❯*.md
+**/*.transcript
+**/*-transcript.md
+**/*.session.md
+
+# Specific: this exact filename, in case the glob misses anything
+"aws/❯ i have a following system design task .md"

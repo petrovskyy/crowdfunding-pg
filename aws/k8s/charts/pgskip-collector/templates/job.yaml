@@ -1,0 +1,117 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pgskip-collector-{{ .Values.collector.runId | default "adhoc" }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "pgskip-collector.labels" . | nindent 4 }}
+    pgskip.io/run-id: {{ .Values.collector.runId | default "adhoc" | quote }}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ add .Values.collector.durationSec 300 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pgskip-collector.labels" . | nindent 8 }}
+        pgskip.io/run-id: {{ .Values.collector.runId | default "adhoc" | quote }}
+    spec:
+      serviceAccountName: pgskip-collector-{{ .Values.collector.runId | default "adhoc" }}
+      restartPolicy: Never
+      # Wait for the app Service to come up before sampling, so the first
+      # snapshots actually contain workload stats.
+      initContainers:
+        - name: wait-for-app
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              for i in $(seq 1 60); do
+                if nc -z pgskip-app.{{ .Values.global.namespace }}.svc.cluster.local 8080; then
+                  echo "app reachable"
+                  exit 0
+                fi
+                echo "waiting for app... ($i/60)"
+                sleep 2
+              done
+              echo "app not reachable after 120s"
+              exit 1
+      containers:
+        - name: collector
+          image: {{ include "pgskip-collector.image" . | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: AWS_REGION
+              value: {{ .Values.global.region | quote }}
+            # Collector connects DIRECTLY to RDS (bypass pgbouncer so its
+            # snapshots aren't polluted by pool metrics).
+            - name: PG_HOST
+              value: {{ .Values.global.rdsHost | quote }}
+            - name: PG_PORT
+              value: {{ .Values.global.rdsPort | quote }}
+            - name: PG_DB
+              value: {{ .Values.global.dbName | quote }}
+            - name: PG_USER
+              # Master user — collector calls pg_stat_statements_reset which
+              # requires elevated privilege. The app user does not have it.
+              valueFrom:
+                secretKeyRef:
+                  name: pgskip-rds-master
+                  key: username
+            # PG_PASS is read at boot from Secrets Manager via the SDK if
+            # PG_PASS_SECRET_NAME is set. Fallback to PG_PASS for Phase 0.
+            - name: PG_PASS_SECRET_NAME
+              value: {{ .Values.global.masterSecretName | quote }}
+            - name: SAMPLE_INTERVAL_SEC
+              value: {{ .Values.collector.sampleIntervalSec | quote }}
+            - name: OUTPUT_DIR
+              value: /results
+            - name: RUN_ID
+              value: {{ .Values.collector.runId | quote }}
+            - name: SNAPSHOT_SQL_PATH
+              value: /snapshot/snapshot.sql
+            - name: S3_RESULTS_BUCKET
+              value: {{ .Values.global.s3ResultsBucket | quote }}
+            - name: S3_RESULTS_PREFIX
+              value: "runs/{{ .Values.collector.runId }}/observability/"
+            - name: DURATION_SEC
+              value: {{ .Values.collector.durationSec | quote }}
+          resources:
+            {{- toYaml .Values.collector.resources | nindent 12 }}
+          volumeMounts:
+            - name: snapshot-sql
+              mountPath: /snapshot
+              readOnly: true
+            - name: results
+              mountPath: /results
+          # The collector entrypoint is python /app/collector.py. We wrap
+          # it in a shell script that, on completion (clean SIGTERM), uploads
+          # the CSV results to S3. This is the simplest pattern; a sidecar
+          # would also work but adds complexity.
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              # Run collector in the background so we can SIGTERM it after
+              # DURATION_SEC. The run script will also kubectl delete this Job.
+              python /app/collector.py &
+              COLLECTOR_PID=$!
+              for _ in $(seq 1 ${DURATION_SEC}); do
+                kill -0 $COLLECTOR_PID 2>/dev/null || break
+                sleep 1
+              done
+              kill -TERM $COLLECTOR_PID 2>/dev/null || true
+              wait $COLLECTOR_PID || true
+              # Upload to S3 if configured.
+              if [ -n "$S3_RESULTS_BUCKET" ]; then
+                echo "uploading to s3://$S3_RESULTS_BUCKET/$S3_RESULTS_PREFIX"
+                aws s3 cp /results "s3://$S3_RESULTS_BUCKET/$S3_RESULTS_PREFIX" --recursive
+              fi
+      volumes:
+        - name: snapshot-sql
+          configMap:
+            name: pgskip-collector-snapshot-{{ .Values.collector.runId | default "adhoc" }}
+        - name: results
+          emptyDir: {}

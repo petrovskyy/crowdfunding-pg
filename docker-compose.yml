@@ -1,0 +1,195 @@
+name: pgskip
+
+# Phase 0 local harness for the pg-skip share-allocation study.
+# Source of truth for ports, hostnames, credentials: /docs/contract.md.
+#
+# Default `docker compose up` starts: postgres, pgbouncer, app.
+# Profiles:
+#   --profile observability  → collector (one-shot, sampling Postgres directly)
+#   --profile loadgen        → loadgen   (one-shot, Gatling against the app)
+#
+# The collector intentionally bypasses pgbouncer so it does not pollute pool metrics.
+
+networks:
+  pgskip:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  pgbouncer-userlist:
+
+services:
+  postgres:
+    build:
+      context: ./docker/postgres
+      dockerfile: Dockerfile
+    image: pgskip-postgres:dev
+    container_name: pgskip-postgres
+    hostname: postgres
+    shm_size: 2g
+    environment:
+      POSTGRES_DB: pgskip
+      POSTGRES_USER: pgskip
+      POSTGRES_PASSWORD: pgskip
+      # md5 end-to-end so pgbouncer's static userlist + auth_type=md5 line up.
+      # pgbouncer 1.23 also speaks scram-sha-256, but that requires the userlist
+      # to carry the SCRAM verifier (queried from pg_authid). md5 is simpler for
+      # Phase 0; no security boundary inside the local stack.
+      POSTGRES_HOST_AUTH_METHOD: md5
+      POSTGRES_INITDB_ARGS: "--auth-host=md5 --auth-local=md5"
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+      - ./db/migrations:/db/migrations:ro
+      - ./db/seed:/db/seed:ro
+      - ./db/observability:/db/observability:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pgskip -d pgskip"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - pgskip
+
+  # One-shot init container: generates pgbouncer's userlist.txt at startup.
+  # Writes to a shared volume that pgbouncer mounts read-only.
+  pgbouncer-init:
+    image: alpine:3.20
+    container_name: pgskip-pgbouncer-init
+    environment:
+      PGSKIP_DB_USER: pgskip
+      PGSKIP_DB_PASS: pgskip
+      PGBOUNCER_ADMIN_USER: pgbouncer
+      PGBOUNCER_ADMIN_PASS: pgbouncer
+      USERLIST_PATH: /shared/userlist.txt
+    volumes:
+      - pgbouncer-userlist:/shared
+      - ./docker/pgbouncer/gen-userlist.sh:/gen-userlist.sh:ro
+    entrypoint: ["/bin/sh", "/gen-userlist.sh"]
+    restart: "no"
+    networks:
+      - pgskip
+
+  pgbouncer:
+    # edoburu/pgbouncer is a thin Alpine-based image with no opinionated entrypoint
+    # logic, which lets us drop a hand-written pgbouncer.ini straight in. Bitnami's
+    # image insists on regenerating /etc/pgbouncer/pgbouncer.ini from its env-var
+    # template, which fights with our authoritative config.
+    image: edoburu/pgbouncer:v1.23.1-p2
+    container_name: pgskip-pgbouncer
+    hostname: pgbouncer
+    # Image refuses to run as root; use its built-in postgres user (uid 70).
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer-init:
+        condition: service_completed_successfully
+    entrypoint: ["pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
+    ports:
+      - "6432:6432"
+    volumes:
+      - ./docker/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - pgbouncer-userlist:/etc/pgbouncer-userlist:ro
+    healthcheck:
+      # edoburu/pgbouncer is Alpine-based and ships nc. TCP open == listener up.
+      # A deeper protocol probe would require a password, which is overkill at
+      # this stage; the app's own /readyz hits pgbouncer end-to-end anyway.
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6432"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - pgskip
+
+  app:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    container_name: pgskip-app
+    hostname: app
+    depends_on:
+      pgbouncer:
+        condition: service_healthy
+    environment:
+      PGSKIP_DESIGN: ${PGSKIP_DESIGN:-single}
+      PGSKIP_PARTITION_COUNT: ${PGSKIP_PARTITION_COUNT:-128}
+      PGSKIP_DB_HOST: pgbouncer
+      PGSKIP_DB_PORT: "6432"
+      PGSKIP_DB_NAME: pgskip
+      PGSKIP_DB_USER: pgskip
+      PGSKIP_DB_PASS: pgskip
+      PGSKIP_HIKARI_MAX: ${PGSKIP_HIKARI_MAX:-30}
+      # Disable Flyway in the container — the run-script applies migrations explicitly
+      # against Postgres so the seed step has full control.
+      SPRING_FLYWAY_ENABLED: "false"
+      JAVA_OPTS: "-XX:+UseG1GC -XX:MaxRAMPercentage=75"
+    ports:
+      - "8080:8080"
+    healthcheck:
+      # Tolerate either wget or curl in the app image (the app Dockerfile is owned
+      # by another agent — don't assume one over the other). Spring Boot Actuator's
+      # /readyz returns 200 with "OK" body when ready.
+      test: ["CMD-SHELL", "(wget -qO- http://127.0.0.1:8080/readyz 2>/dev/null || curl -fsS http://127.0.0.1:8080/readyz 2>/dev/null) | grep -q -E '(OK|UP|status)'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks:
+      - pgskip
+
+  collector:
+    profiles: ["observability"]
+    build:
+      context: ./observability/collector
+      dockerfile: Dockerfile
+    container_name: pgskip-collector
+    hostname: collector
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_DB: pgskip
+      PG_USER: pgskip
+      PG_PASS: pgskip
+      SAMPLE_INTERVAL_SEC: ${SAMPLE_INTERVAL_SEC:-5}
+      OUTPUT_DIR: /results
+      RUN_ID: ${RUN_ID:-adhoc}
+      RESET_STATS_ON_EXIT: "false"
+      SNAPSHOT_SQL_PATH: /db/observability/snapshot.sql
+    volumes:
+      - ./db/observability:/db/observability:ro
+      - ${COLLECTOR_OUTPUT_DIR:-./runs/_adhoc}:/results
+    stop_grace_period: 30s
+    networks:
+      - pgskip
+
+  loadgen:
+    profiles: ["loadgen"]
+    build:
+      context: ./loadgen
+      dockerfile: Dockerfile
+    container_name: pgskip-loadgen
+    hostname: loadgen
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      BASE_URL: ${BASE_URL:-http://app:8080}
+      DESIGN: ${DESIGN:-single}
+      TARGET_RPS: ${TARGET_RPS:-100}
+      DURATION_SEC: ${DURATION_SEC:-60}
+      WARMUP_SEC: ${WARMUP_SEC:-10}
+      AVG_K: ${AVG_K:-10}
+      K_DISTRIBUTION: ${K_DISTRIBUTION:-constant}
+    volumes:
+      # The run-script bind-mounts the output dir's gatling/ subdir directly so
+      # Gatling's HTML report appears on the host without an extra cp step.
+      - ${LOADGEN_OUTPUT_DIR:-./runs/_adhoc}/gatling:/results
+    networks:
+      - pgskip

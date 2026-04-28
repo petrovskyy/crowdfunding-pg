@@ -1,0 +1,32 @@
+global:
+  region: eu-west-2
+  namespace: pgskip
+  ecrBase: ""
+  imageTag: "latest"
+  rdsHost: ""
+  rdsPort: 5432
+  dbName: pgskip
+  appUser: pgskip
+  masterSecretName: ""
+  s3ResultsBucket: ""
+
+collector:
+  image:
+    repository: pgskip-collector
+    tag: ""
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  runId: "adhoc"
+  sampleIntervalSec: 5
+  serviceAccount:
+    annotations: {}
+  # The collector runs as a Job (not a Deployment) but it's long-lived for
+  # the duration of one test. The run script kills it via `kubectl delete
+  # job` after loadgen finishes.
+  durationSec: 1800   # safety net — the Job will self-terminate after this if
+                     # the run script forgets to kill it.

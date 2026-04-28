@@ -1,0 +1,100 @@
+# Baseline values for the pg-skip charts.
+# Per-environment overrides live in values-<env>.yaml. Real numbers come
+# in via run-test-aws.sh's --set flags so we don't bake target rps into
+# git-tracked YAML.
+#
+# All charts read this file via -f so each one can pick out its sub-tree.
+# The convention is documented per chart in the chart's values.yaml.
+
+global:
+  region: eu-west-2
+  namespace: pgskip
+  awsAccountId: ""           # set via --set or terraform output
+  imagePullPolicy: IfNotPresent
+  # ECR base — populated from terraform output by aws/scripts/run-test-aws.sh.
+  ecrBase: ""                # e.g. 123456789012.dkr.ecr.eu-west-2.amazonaws.com
+  imageTag: "latest"         # overridden per build to a git sha
+
+  # Cross-cutting handles.
+  rdsHost: ""                # populated from terraform output
+  rdsPort: 5432
+  dbName: pgskip
+  appUser: pgskip
+  authUser: pgskip_authuser
+  masterSecretName: ""       # AWS Secrets Manager secret name
+
+  s3ResultsBucket: ""        # populated from terraform output
+
+# Per-component sub-trees follow.
+
+app:
+  replicas: 3
+  image:
+    repository: pgskip-app
+    tag: ""                  # default to global.imageTag if empty
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"
+  hikari:
+    max: 30
+  design: single             # single | partitioned
+  partitionCount: 128
+  serviceAccount:
+    annotations: {}          # IRSA role ARN injected by run script
+  service:
+    port: 8080
+
+pgbouncer:
+  replicas: 1
+  image:
+    repository: pgskip-pgbouncer
+    tag: ""
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "512Mi"
+  service:
+    port: 6432
+
+collector:
+  image:
+    repository: pgskip-collector
+    tag: ""
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "256Mi"
+    limits:
+      cpu: "500m"
+      memory: "512Mi"
+  runId: ""                  # set per run by run-test-aws.sh
+  sampleIntervalSec: 5
+  serviceAccount:
+    annotations: {}
+
+loadgen:
+  image:
+    repository: pgskip-loadgen
+    tag: ""
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      cpu: "4000m"
+      memory: "4Gi"
+  runId: ""
+  baseUrl: "http://pgskip-app.pgskip.svc.cluster.local:8080"
+  design: single
+  targetRps: 100
+  durationSec: 60
+  warmupSec: 10
+  avgK: 10
+  kDistribution: constant

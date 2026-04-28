@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgskip-app
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "pgskip-app.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.app.replicas }}
+  selector:
+    matchLabels:
+      {{- include "pgskip-app.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pgskip-app.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Roll on values change without an image bump.
+        checksum/values: {{ toYaml .Values | sha256sum }}
+    spec:
+      serviceAccountName: pgskip-app
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: app
+          image: {{ include "pgskip-app.image" . | quote }}
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: AWS_REGION
+              value: {{ .Values.global.region | quote }}
+            - name: PGSKIP_DESIGN
+              value: {{ .Values.app.design | quote }}
+            - name: PGSKIP_PARTITION_COUNT
+              value: {{ .Values.app.partitionCount | quote }}
+            # In-cluster service name; the pgbouncer chart owns this Service.
+            - name: PGSKIP_DB_HOST
+              value: "pgskip-pgbouncer.{{ .Values.global.namespace }}.svc.cluster.local"
+            - name: PGSKIP_DB_PORT
+              value: "6432"
+            - name: PGSKIP_DB_NAME
+              value: {{ .Values.global.dbName | quote }}
+            - name: PGSKIP_DB_USER
+              value: {{ .Values.global.appUser | quote }}
+            # NOTE: PGSKIP_DB_PASS is intentionally NOT set here. The app
+            # reads PGSKIP_DB_PASS_SECRET_ARN at startup, fetches the secret
+            # via the AWS SDK, and uses the "password" field. Phase 0 still
+            # works because the app falls back to PGSKIP_DB_PASS env var
+            # when this is unset.
+            - name: PGSKIP_DB_PASS_SECRET_NAME
+              value: {{ .Values.global.masterSecretName | quote }}
+            - name: PGSKIP_HIKARI_MAX
+              value: {{ .Values.app.hikari.max | quote }}
+            - name: SPRING_FLYWAY_ENABLED
+              value: "false"
+            - name: JAVA_OPTS
+              value: "-XX:+UseG1GC -XX:MaxRAMPercentage=75"
+          resources:
+            {{- toYaml .Values.app.resources | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]

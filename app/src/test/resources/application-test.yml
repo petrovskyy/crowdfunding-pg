@@ -1,0 +1,23 @@
+server:
+  port: 0
+
+spring:
+  threads:
+    virtual:
+      enabled: false
+  flyway:
+    enabled: true
+    # Overridden in test setup to point at the repo's db/migrations directory.
+    baseline-on-migrate: true
+    validate-on-migrate: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+
+logging:
+  level:
+    root: WARN
+    dev.pgskip: INFO

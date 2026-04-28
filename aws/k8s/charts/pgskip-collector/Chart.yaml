@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pgskip-collector
+description: One-shot Job that snapshots Postgres stats during a run and uploads CSVs to S3.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

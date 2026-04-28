@@ -1,0 +1,28 @@
+global:
+  region: eu-west-2
+  namespace: pgskip
+  ecrBase: ""
+  imageTag: "latest"
+  s3ResultsBucket: ""
+
+loadgen:
+  image:
+    repository: pgskip-loadgen
+    tag: ""
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "2Gi"
+    limits:
+      cpu: "4000m"
+      memory: "4Gi"
+  runId: "adhoc"
+  baseUrl: "http://pgskip-app.pgskip.svc.cluster.local:8080"
+  design: single
+  targetRps: 100
+  durationSec: 60
+  warmupSec: 10
+  avgK: 10
+  kDistribution: constant
+  serviceAccount:
+    annotations: {}

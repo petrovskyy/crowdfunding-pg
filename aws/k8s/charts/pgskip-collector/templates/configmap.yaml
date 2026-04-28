@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgskip-collector-snapshot-{{ .Values.collector.runId | default "adhoc" }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "pgskip-collector.labels" . | nindent 4 }}
+data:
+  # The chart bundles a copy of /db/observability/snapshot.sql at install
+  # time. We do this via Helm's Files.Get so the same SQL file used in
+  # Phase 0 reaches Phase 1 unchanged. The build-and-push script copies
+  # snapshot.sql into the chart directory before helm install.
+  snapshot.sql: |
+{{ .Files.Get "files/snapshot.sql" | indent 4 }}

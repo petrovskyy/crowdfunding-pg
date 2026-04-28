@@ -1,0 +1,96 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pgskip-loadgen-{{ .Values.loadgen.runId | default "adhoc" }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "pgskip-loadgen.labels" . | nindent 4 }}
+    pgskip.io/run-id: {{ .Values.loadgen.runId | default "adhoc" | quote }}
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 0
+  # Generous deadline: warmup + duration + 10min so the run script has time
+  # to kubectl-cp the Gatling reports out of the pod after it finishes.
+  # The container sleeps 300s after Gatling completes to keep itself
+  # alive for the cp; the deadline must exceed that sleep.
+  activeDeadlineSeconds: {{ add (add .Values.loadgen.warmupSec .Values.loadgen.durationSec) 600 }}
+  template:
+    metadata:
+      labels:
+        {{- include "pgskip-loadgen.labels" . | nindent 8 }}
+        pgskip.io/run-id: {{ .Values.loadgen.runId | default "adhoc" | quote }}
+    spec:
+      serviceAccountName: pgskip-loadgen-{{ .Values.loadgen.runId | default "adhoc" }}
+      restartPolicy: Never
+      initContainers:
+        - name: wait-for-app
+          image: busybox:1.37
+          command:
+            - sh
+            - -c
+            - |
+              for i in $(seq 1 90); do
+                if wget -q -O- "${BASE_URL}/readyz" >/dev/null 2>&1; then
+                  echo "app ready"
+                  exit 0
+                fi
+                echo "waiting for app... ($i/90)"
+                sleep 2
+              done
+              echo "app not ready after 180s"
+              exit 1
+          env:
+            - name: BASE_URL
+              value: {{ .Values.loadgen.baseUrl | quote }}
+      containers:
+        - name: loadgen
+          image: {{ include "pgskip-loadgen.image" . | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: BASE_URL
+              value: {{ .Values.loadgen.baseUrl | quote }}
+            - name: DESIGN
+              value: {{ .Values.loadgen.design | quote }}
+            - name: TARGET_RPS
+              value: {{ .Values.loadgen.targetRps | quote }}
+            - name: DURATION_SEC
+              value: {{ .Values.loadgen.durationSec | quote }}
+            - name: WARMUP_SEC
+              value: {{ .Values.loadgen.warmupSec | quote }}
+            - name: AVG_K
+              value: {{ .Values.loadgen.avgK | quote }}
+            - name: K_DISTRIBUTION
+              value: {{ .Values.loadgen.kDistribution | quote }}
+            - name: GATLING_RESULTS_FOLDER
+              value: /results
+            - name: AWS_REGION
+              value: {{ .Values.global.region | quote }}
+          resources:
+            {{- toYaml .Values.loadgen.resources | nindent 12 }}
+          volumeMounts:
+            - name: results
+              mountPath: /results
+          # The image's entrypoint runs gatlingRun and copies reports into
+          # $GATLING_RESULTS_FOLDER. We override it so we can keep the pod
+          # alive briefly after the run finishes — kubectl cp can't pull
+          # from a terminated pod. The run-test-aws.sh script copies the
+          # results out and ships them to S3, then deletes the Job.
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              mkdir -p "$GATLING_RESULTS_FOLDER"
+              cd /loadgen
+              gradle --no-daemon gatlingRun --simulation=dev.pgskip.loadgen.OrderSimulation || true
+              if [ -d /loadgen/build/reports/gatling ]; then
+                cp -r /loadgen/build/reports/gatling/. "$GATLING_RESULTS_FOLDER"/
+              fi
+              # Touch a sentinel so the run script can poll for completion.
+              touch "$GATLING_RESULTS_FOLDER/.done"
+              # Keep the pod alive for up to 5 min after completion so the
+              # run script has a window to kubectl cp the results.
+              sleep 300
+      volumes:
+        - name: results
+          emptyDir: {}

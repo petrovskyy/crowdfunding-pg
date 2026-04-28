@@ -1,0 +1,47 @@
+# Copy to terraform.tfvars and tune. Do not commit terraform.tfvars to git
+# (the .gitignore in aws/terraform should cover it; verify before pushing).
+#
+# Every variable is documented in variables.tf with rationale.
+
+# ---- Identity / region ----
+region       = "eu-west-2"
+cluster_name = "pgskip"
+
+# ---- VPC ----
+# Two AZs is the minimum for EKS. The single NAT lives in the first AZ.
+vpc_cidr     = "10.42.0.0/16"
+vpc_az_count = 2
+
+# ---- EKS ----
+eks_kubernetes_version  = "1.30"
+eks_node_instance_types = ["m6i.xlarge"]
+eks_node_count          = 3
+eks_node_disk_gb        = 50
+
+# Lock the EKS API endpoint to your laptop's public IP for production paranoia.
+# Default 0.0.0.0/0 is fine for a private-account study.
+eks_public_endpoint     = true
+eks_public_access_cidrs = ["0.0.0.0/0"]
+
+# ---- RDS ----
+db_postgres_version      = "16.4"
+db_instance_class        = "db.r6i.2xlarge"
+db_storage_type          = "gp3"
+db_storage_gb            = 200
+db_iops                  = 12000
+db_storage_throughput    = 500
+db_multi_az              = false
+db_backup_retention_period = 0
+db_deletion_protection   = false
+db_skip_final_snapshot   = true
+db_performance_insights_enabled = true
+
+# Allow your laptop to reach RDS directly for psql seed (fill in your /32).
+# The EKS node SG is added automatically; this is for out-of-cluster psql only.
+extra_db_ingress_cidrs = []
+
+# ---- Aurora (opt-in) ----
+enable_aurora           = false
+aurora_postgres_version = "16.4"
+aurora_instance_class   = "db.r6g.2xlarge"
+aurora_replica_count    = 0

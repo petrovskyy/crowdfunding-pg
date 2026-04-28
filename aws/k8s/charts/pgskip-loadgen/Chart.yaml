@@ -1,0 +1,6 @@
+apiVersion: v2
+name: pgskip-loadgen
+description: Gatling Job that drives orders against the in-cluster app.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

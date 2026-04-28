@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgskip-pgbouncer
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "pgskip-pgbouncer.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: pg
+      port: {{ .Values.pgbouncer.service.port }}
+      targetPort: pg
+      protocol: TCP
+  selector:
+    {{- include "pgskip-pgbouncer.selectorLabels" . | nindent 4 }}

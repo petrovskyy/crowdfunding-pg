@@ -1,0 +1,33 @@
+# Production-load tuning for full study runs.
+# Use this with run-test-aws.sh when you're targeting 750 rps for 30 minutes
+# against db.r6i.4xlarge or larger.
+#
+# These are calibrated for an EKS node group of 3x m6i.xlarge (4 vCPU /
+# 16 GiB each). Bigger nodes -> raise replicas and pool size accordingly.
+
+app:
+  replicas: 6
+  resources:
+    requests:
+      cpu: "1500m"
+      memory: "3Gi"
+    limits:
+      cpu: "3500m"
+      memory: "6Gi"
+  hikari:
+    # 6 replicas * 50 = 300 client conns to pgbouncer; pgbouncer itself caps
+    # backend connections via default_pool_size. Set max_connections on RDS
+    # to >=200 (it is, via the parameter group) so headroom remains.
+    max: 50
+
+pgbouncer:
+  # 2 replicas to survive a node restart mid-run. App still talks to the
+  # ClusterIP service; HAProxy-style L4 LB inside k8s round-robins.
+  replicas: 2
+  resources:
+    requests:
+      cpu: "1000m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"

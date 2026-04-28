@@ -1,0 +1,43 @@
+# Defaults for pgskip-app. Real values come from
+# aws/k8s/values/values.yaml + values-<env>.yaml at install time.
+#
+# Run script invocation:
+#   helm upgrade --install pgskip-app aws/k8s/charts/pgskip-app \
+#     -f aws/k8s/values/values.yaml \
+#     -f aws/k8s/values/values-prod-load.yaml \
+#     --set global.ecrBase=$ECR_BASE \
+#     --set global.imageTag=$IMAGE_TAG \
+#     --set global.rdsHost=$RDS_HOST \
+#     ...
+
+global:
+  region: eu-west-2
+  namespace: pgskip
+  ecrBase: ""
+  imageTag: "latest"
+  rdsHost: ""
+  rdsPort: 5432
+  dbName: pgskip
+  appUser: pgskip
+  masterSecretName: ""
+
+app:
+  replicas: 3
+  image:
+    repository: pgskip-app
+    tag: ""
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "1Gi"
+    limits:
+      cpu: "2000m"
+      memory: "2Gi"
+  hikari:
+    max: 30
+  design: single
+  partitionCount: 128
+  serviceAccount:
+    annotations: {}
+  service:
+    port: 8080

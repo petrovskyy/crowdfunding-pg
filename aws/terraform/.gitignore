@@ -1,0 +1,12 @@
+# Local state and backend
+terraform.tfstate
+terraform.tfstate.backup
+.terraform/
+.terraform.lock.hcl
+
+# User-specific values (often contain CIDRs)
+terraform.tfvars
+
+# Plans
+plan.bin
+*.plan

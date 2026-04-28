@@ -1,0 +1,65 @@
+server:
+  port: 8080
+  shutdown: graceful
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+    accept-count: 100
+    max-connections: 2000
+
+spring:
+  application:
+    name: pgskip-app
+  threads:
+    virtual:
+      enabled: false
+  main:
+    banner-mode: off
+  flyway:
+    enabled: true
+    locations: ${PGSKIP_FLYWAY_LOCATIONS:filesystem:/app/db/migrations}
+    baseline-on-migrate: true
+    validate-on-migrate: false
+
+pgskip:
+  design: ${PGSKIP_DESIGN:single}
+  partition-count: ${PGSKIP_PARTITION_COUNT:128}
+  db:
+    host: ${PGSKIP_DB_HOST:pgbouncer}
+    port: ${PGSKIP_DB_PORT:6432}
+    name: ${PGSKIP_DB_NAME:pgskip}
+    user: ${PGSKIP_DB_USER:pgskip}
+    pass: ${PGSKIP_DB_PASS:pgskip}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+      base-path: /actuator
+  endpoint:
+    health:
+      probes:
+        enabled: false
+      show-details: never
+  metrics:
+    tags:
+      application: pgskip-app
+    distribution:
+      percentiles-histogram:
+        orders.duration: true
+      percentiles:
+        orders.duration: 0.5,0.9,0.95,0.99
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+logging:
+  level:
+    root: ${PGSKIP_LOG_LEVEL:INFO}
+    org.springframework: WARN
+    org.flywaydb: INFO
+    com.zaxxer.hikari: INFO
+    dev.pgskip: ${PGSKIP_LOG_LEVEL:INFO}

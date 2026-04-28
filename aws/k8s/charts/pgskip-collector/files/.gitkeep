@@ -1,0 +1,3 @@
+# Placeholder. aws/scripts/build-and-push.sh copies db/observability/snapshot.sql
+# into this directory before each helm install so the ConfigMap embeds the
+# canonical version.
