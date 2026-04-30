@@ -36,7 +36,10 @@ public class DataSourceConfig {
         var maxPool = Integer.parseInt(System.getenv().getOrDefault("PGSKIP_HIKARI_MAX", "30"));
         cfg.setMaximumPoolSize(maxPool);
         cfg.setMinimumIdle(maxPool);
-        cfg.setConnectionTimeout(5_000);
+        // 30s — long enough to absorb a brief pgbouncer queue spike under load
+        // without flooding callers with SQLTimeoutException; pgbouncer itself
+        // has query_wait_timeout=30 so this is the matching client-side budget.
+        cfg.setConnectionTimeout(30_000);
         cfg.setValidationTimeout(1_000);
         cfg.setKeepaliveTime(30_000);
         cfg.setIdleTimeout(0);

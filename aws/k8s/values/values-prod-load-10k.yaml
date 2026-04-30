@@ -1,0 +1,54 @@
+# 10k-orders/sec tuning for end-to-end runs against Design 2 (partitioned counter).
+#
+# Pre-conditions before applying:
+#   * EKS node group sized for ~48 vCPU total (e.g. 3 x m6i.4xlarge), per
+#     terraform.tfvars (eks_node_instance_types).
+#   * RDS parameter group max_connections raised to 600 (terraform/modules/rds).
+#   * Image rebuilt and pushed (the app deployment now relies on virtual
+#     threads + the relaxed liveness probe and revised JDK_JAVA_OPTIONS env).
+#
+# Target footprint:
+#   * 12 app pods   — virtual-thread Tomcat absorbs request concurrency, so the
+#                     binding constraint is CPU and Hikari pool, not threads.
+#   * 2  pgbouncer  — pool_size=200 each => 400 backend conns, well under RDS's
+#                     bumped max_connections=600.
+#   * 1  loadgen    — single beefy pod (12 CPU) is enough for ~15k rps; goes
+#                     above that need split jobs (defer until measured).
+
+app:
+  replicas: 12
+  resources:
+    requests:
+      cpu: "1500m"
+      memory: "3Gi"
+    limits:
+      cpu: "3000m"
+      memory: "5Gi"
+  hikari:
+    # 12 replicas * 80 = 960 client conns to pgbouncer's max_client_conn=5000.
+    # Each connection holds a backend only for the duration of a transaction
+    # (transaction pooling), so 960 client conns map to ~80-150 active
+    # backends in the steady state — under default_pool_size=200.
+    max: 80
+
+pgbouncer:
+  replicas: 2
+  resources:
+    requests:
+      cpu: "1500m"
+      memory: "1Gi"
+    limits:
+      cpu: "3000m"
+      memory: "2Gi"
+  maxClientConn: 5000
+  defaultPoolSize: 200
+  reservePoolSize: 50
+
+loadgen:
+  resources:
+    requests:
+      cpu: "8000m"
+      memory: "8Gi"
+    limits:
+      cpu: "12000m"
+      memory: "12Gi"

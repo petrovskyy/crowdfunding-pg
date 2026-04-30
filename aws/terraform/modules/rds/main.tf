@@ -193,9 +193,13 @@ resource "aws_db_parameter_group" "this" {
   }
 
   # ---- Connections -------------------------------------------------------
+  # 600 caps the high-rps run footprint: 2 pgbouncer pods × default_pool_size=200
+  # = 400 app-driven backends, plus headroom for admin, autovacuum, and
+  # Performance Insights. db.r6i.2xlarge has 64 GiB RAM; RDS's default formula
+  # (LEAST(DBInstanceClassMemory/9531392, 5000)) gives ~7000, so 600 is safe.
   parameter {
     name         = "max_connections"
-    value        = "200"
+    value        = "600"
     apply_method = "pending-reboot"
   }
 
@@ -462,6 +466,16 @@ resource "aws_db_instance" "this" {
   # apply when shared_preload_libraries changes. The first apply takes
   # ~5 min for the instance + ~3 min for the reboot once the PG is attached.
   depends_on = [aws_db_parameter_group.this]
+
+  # Ignore PI retention drift: enabling Database Insights "Advanced" mode in
+  # the console raises the retention floor to 465 days. Forcing it back to
+  # 7 days here would fail with InvalidParameterCombination. We leave
+  # retention to whatever the live instance has.
+  lifecycle {
+    ignore_changes = [
+      performance_insights_retention_period,
+    ]
+  }
 }
 
 # Enhanced Monitoring role

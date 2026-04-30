@@ -54,27 +54,37 @@ spec:
               value: {{ .Values.app.hikari.max | quote }}
             - name: SPRING_FLYWAY_ENABLED
               value: "false"
-            - name: JAVA_OPTS
-              value: "-XX:+UseG1GC -XX:MaxRAMPercentage=75"
+            # No JAVA_OPTS / JDK_JAVA_OPTIONS override here — the Dockerfile
+            # ENV JAVA_OPTS already carries the full G1 + pause-target +
+            # MaxRAMPercentage set, and the entrypoint exec's `$JAVA_OPTS`.
+            # Override here only when a specific run needs a different tune;
+            # otherwise we'd silently drop the Dockerfile defaults.
           resources:
             {{- toYaml .Values.app.resources | nindent 12 }}
           readinessProbe:
+            # /readyz hits the DB via Hikari. Under load the pool is busy, so
+            # we want a generous budget — readiness flapping just removes the
+            # pod from the Service endpoints; it doesn't kill the container.
             httpGet:
               path: /readyz
               port: http
-            initialDelaySeconds: 10
-            periodSeconds: 5
-            timeoutSeconds: 3
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 6
           livenessProbe:
+            # /healthz is static (no DB) but Tomcat dispatches it on a virtual
+            # thread; the platform thread pool is large enough that liveness
+            # cannot get starved. We still keep generous timing so a GC pause
+            # or saturated CPU doesn't trigger a kill mid-test.
             httpGet:
               path: /healthz
               port: http
-            initialDelaySeconds: 30
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
+            initialDelaySeconds: 45
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 6
           lifecycle:
             preStop:
               exec:
-                command: ["sh", "-c", "sleep 5"]
+                command: ["sh", "-c", "sleep 10"]

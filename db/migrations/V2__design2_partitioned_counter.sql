@@ -68,10 +68,10 @@ CREATE TABLE IF NOT EXISTS allocations (
 ) WITH (fillfactor = 100);  -- append-only, no UPDATEs, fillfactor 100 maximises pack density.
 
 -- Lookup by order_id for idempotency replay (return prior result for same order).
-CREATE INDEX allocations_order_idx ON allocations (order_id);
+CREATE INDEX IF NOT EXISTS allocations_order_idx ON allocations (order_id);
 
 -- BRIN on created_at: cheap, useful for retention scans, near-zero write cost.
-CREATE INDEX allocations_created_brin ON allocations USING BRIN (created_at) WITH (pages_per_range = 32);
+CREATE INDEX IF NOT EXISTS allocations_created_brin ON allocations USING BRIN (created_at) WITH (pages_per_range = 32);
 
 -- Allocations is append-only, so autovacuum's job here is mostly index maintenance + freezing.
 -- Default scale factor 0.2 is fine for inserts-only; we just pin freeze parameters tighter to

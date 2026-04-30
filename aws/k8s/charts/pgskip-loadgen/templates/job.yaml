@@ -45,7 +45,9 @@ spec:
       containers:
         - name: loadgen
           image: {{ include "pgskip-loadgen.image" . | quote }}
-          imagePullPolicy: IfNotPresent
+          # Always re-pull because we tag :latest and rebuild often. Without
+          # this, nodes with a cached image silently run the previous build.
+          imagePullPolicy: Always
           env:
             - name: BASE_URL
               value: {{ .Values.loadgen.baseUrl | quote }}

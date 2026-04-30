@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS shares (
 -- We index (id) so SKIP LOCKED gets in id order — gives roughly sequential heap access on a
 -- freshly-seeded table (id ↔ ctid correlation ≈ 1.0). Once correlation degrades, planner may
 -- still prefer it because the predicate is so selective late in the run.
-CREATE INDEX shares_issued_idx ON shares (id) WHERE state = 0;
+CREATE INDEX IF NOT EXISTS shares_issued_idx ON shares (id) WHERE state = 0;
 
 -- Optional: index on user_id for "what did this user get" lookups. Not in hot path; only
 -- needed if the study extends to attribution queries. Commented out by default — uncomment

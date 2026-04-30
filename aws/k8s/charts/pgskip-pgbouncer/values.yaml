@@ -24,6 +24,13 @@ pgbouncer:
   service:
     port: 6432
 
+  # Pool sizing — overridable per-environment via values-prod-load*.yaml.
+  # See aws/k8s/charts/pgskip-pgbouncer/templates/configmap.yaml for the
+  # rationale tying these to RDS max_connections and the app-side Hikari pool.
+  maxClientConn: 2000
+  defaultPoolSize: 50
+  reservePoolSize: 10
+
   # The chart needs the auth user's password (NOT the SCRAM verifier — pgbouncer
   # 1.23 derives the verifier itself when auth_type=scram-sha-256 and userlist
   # holds a plaintext line). The password reaches the chart in two ways:

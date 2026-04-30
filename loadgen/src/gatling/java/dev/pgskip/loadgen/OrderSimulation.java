@@ -58,7 +58,21 @@ public class OrderSimulation extends Simulation {
             .baseUrl(BASE_URL)
             .acceptHeader("application/json")
             .contentTypeHeader("application/json")
-            .userAgentHeader("pgskip-gatling/0.1");
+            .userAgentHeader("pgskip-gatling/0.1")
+            // Pool TCP connections across virtual users instead of one-shot
+            // per VU. Without this, Gatling's open-injection model opens a
+            // fresh socket per request — at 1k+ rps the SYN/ACK + TIME_WAIT
+            // cycle starves the pod's ephemeral port budget and many
+            // requests fail client-side. Connection sharing is the standard
+            // pattern for sustained high-rps load tests.
+            .shareConnections()
+            // Default cap for shareConnections is 6 per host (HTTP/1.1 RFC
+            // recommendation). At 4k rps with ~30 ms server-side latency,
+            // 6 connections × 16 req/s/conn ≈ 96 rps — the rest of the
+            // load queues client-side, masquerading as app slowness.
+            // 500 is generous: enough for ~10k+ rps with sub-100ms server
+            // latency before the cap matters.
+            .maxConnectionsPerHost(500);
 
     /** Feeder yielding one fresh idempotency key and request body per request. */
     private final Iterator<Map<String, Object>> feeder = Stream
@@ -94,11 +108,10 @@ public class OrderSimulation extends Simulation {
                 // Don't fail the build on 422 / 409 — those are valid outcomes under
                 // depletion or idempotent replay races. We DO fail on outright errors
                 // (5xx beyond 503, connection failures) implicitly because the .check
-                // above won't accept them.
-                .assertions(
-                        CoreDsl.global().requestsPerSec().gte((double) (TARGET_RPS * 0.8)),
-                        CoreDsl.global().responseTime().percentile3().lte(2000)
-                );
+                // above won't accept them. Assertions are intentionally absent — at
+                // ceiling-finding rps the achieved-vs-target ratio IS the signal we're
+                // measuring; failing the simulation on it would mask the result.
+                ;
     }
 
     private static int drawK() {

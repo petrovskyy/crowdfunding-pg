@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
 -- doubling buffer churn for this table.
 
 -- Retention support index: BRIN on created_at, scanned by the cleanup job.
-CREATE INDEX idempotency_keys_created_brin ON idempotency_keys USING BRIN (created_at);
+CREATE INDEX IF NOT EXISTS idempotency_keys_created_brin ON idempotency_keys USING BRIN (created_at);
 
 -- Per-table autovacuum: this table's update pattern is identical to share_partitions in
 -- volume but smaller per-row, with eventual deletes from retention.

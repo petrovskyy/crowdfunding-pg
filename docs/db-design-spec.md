@@ -841,6 +841,114 @@ classes db.r6i.{2,4,8,16}xlarge.
   including under heavy failure. Design 1's correctness is intact even when its performance
   collapses — it just becomes useless, not unsafe.
 
+### 7.5 Empirical findings — RDS pgbench ceilings (2026-04-29)
+
+The Gatling-driven runs above measure orders/sec end-to-end through the full app
+stack: client → ALB → app pod (Spring Boot, idempotency, JSON, Hikari) → pgbouncer
+→ RDS. To isolate the database from the app stack we ran `pgbench` from an
+in-cluster pod direct to RDS port 5432, bypassing pgbouncer entirely. Each
+benchmark uses the exact SQL shape of the corresponding production transaction.
+
+Scripts: `aws/scripts/pgbench-design2-multi.sh`, `aws/scripts/pgbench-design3.sh`.
+Hardware: `db.r6i.2xlarge` (8 vCPU, 64 GB), `gp3` storage with provisioned IOPS,
+RDS Postgres 17.9.
+
+#### Design 3 — single-row counter
+
+Transaction (one connection, no app overhead):
+
+```sql
+BEGIN;
+UPDATE offerings
+   SET available_shares = available_shares - 5000,
+       reserved_shares  = reserved_shares  + 5000
+ WHERE id = 1 AND available_shares >= 5000;
+INSERT INTO orders(order_id, offering_id, user_id, quantity)
+VALUES (gen_random_uuid(), 1, :client_id, 5000);
+COMMIT;
+```
+
+Result, sweep over `pgbench -c {1..256} -T 60s`:
+
+| concurrency | tps | latency_avg_ms |
+|---|---|---|
+| 1 | 264 | 3.785 |
+| **2** | **445** | **4.501** |
+| 4 | 414 | 9.689 |
+| 8 | 386 | 20.7 |
+| 16 | 372 | 43.0 |
+| 32 | 364 | 88.0 |
+| 64 | 356 | 180 |
+| 128 | 348 | 367 |
+
+**Ceiling: 445 tps at concurrency=2.** Throughput *decreases* with concurrency
+beyond 2 — the heap-tuple lock on offerings(id=1) plus serial WAL fsync force a
+~3.6 ms commit cycle that doesn't parallelise. This is a tight match to the
+"row-lock + WAL fsync" theoretical ceiling on commodity gp3.
+
+#### Design 2 — multi-partition path
+
+Transaction (`reserve_d2_multi(_k, _start, _user_id)` stored proc; ring-walk
+from `_start` over the N=128 partition counters, `SELECT … FOR UPDATE SKIP
+LOCKED` on each, take `min(remaining, available)`, INSERT allocations row,
+continue). Tunables chosen to force ~1.54 partitions touched per order:
+N=128, per-partition capacity=8000, K=5000. The proc auto-replenishes a
+partition when an UPDATE drives it to zero — a benchmark-only hack that
+violates the allocation invariant but lets us sustain the multi-partition
+workload over the 60s test window. SQL shape (UPDATE + INSERT, lock pattern,
+WAL emission) is identical to a real Design 2 multi-partition order.
+
+Result, sweep over `pgbench -c {1..64} -T 60s`:
+
+| concurrency | tps | latency_avg_ms | partitions/order |
+|---|---|---|---|
+| 1 | 613 | 1.632 | 1.54 |
+| 2 | 1,055 | 1.896 | 1.54 |
+| 4 | 2,081 | 1.922 | 1.54 |
+| 8 | 4,064 | 1.968 | 1.54 |
+| 16 | 7,589 | 2.108 | 1.54 |
+| 32 | 12,837 | 2.493 | 1.54 |
+| **64** | **19,006** | **3.367** | **1.55** |
+
+**Ceiling: ≥19,006 tps at c=64, still scaling near-linearly.** The c=128 step
+hit a connection-limit edge in the test harness; the actual plateau is above
+this number. Avg-partitions-per-order stayed at ~1.54 across all concurrency
+levels, confirming the multi-partition path was actually exercised (a single-
+partition test would show 1.0).
+
+#### Implication for §7.3's prediction summary
+
+| design | §7.3 predicted (tps) | §7.5 measured DB ceiling (tps) | delta |
+|---|---|---|---|
+| Design 1, K=5000 | <175 / ~700 (gp3 / io2) | ~46 (Gatling, gp3) | far worse than predicted; lock-manager bites earlier than WAL |
+| Design 3, K=5000 | 2,000–5,000 (informal) | **445** | 4–10× worse than predicted; the §7.3 estimate over-counted parallel commits |
+| Design 2, K=5000, N=128 | ≥10,000 | **≥19,006** (still scaling) | better than predicted |
+
+The **structural ranking** in §7.3 — Design 2 > Design 3 > Design 1 — holds.
+The **absolute magnitudes** for Designs 1 and 3 were too optimistic in the
+spec's earlier predictions; they assumed parallel-commit ceilings that don't
+hold once the binding constraint (lock-manager partitions for D1, single-row
+heap-tuple lock + WAL fsync for D3) is admitted.
+
+App-stack overhead (relevant to Gatling runs): Design 3 measured at ~275
+orders/sec end-to-end through Java/Tomcat/Hikari/pgbouncer/network vs 445 raw
+DB tps — i.e. the full app loses ~38% of the DB ceiling to round-trip and
+serialisation overhead. Design 2's app-level ceiling has not been measured
+yet (existing Gatling runs were inventory-bound, not DB-bound, and now we
+know the DB itself has ≥40× the headroom).
+
+#### What is *not* changed by these findings
+
+* The `LWLock:LockManager` attribution in §7.4 holds: Design 1 is bound by
+  `heap_lock_tuple` over the SKIP LOCKED scan, not by any of the per-row or
+  per-counter mechanisms exercised by Designs 2 and 3.
+* Design 2's correctness model in §3 is unaffected — the auto-replenish hack
+  in the pgbench script is purely a workload-sustaining device for the
+  benchmark and does not represent a production code path.
+* The decision logic ("Design 3 below ~400 rps; Design 2 above; Design 1
+  only with K capped or used asynchronously") is now backed by direct DB
+  ceiling measurements, not just structural argument.
+
 ---
 
 ## 8. Files in this spec

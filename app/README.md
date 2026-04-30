@@ -1,9 +1,13 @@
 # pgskip-app
 
 Spring Boot 3.3 / Java 21 reservation API for the pg-skip load-test study. Implements
-both the single-table (Design 1) and partitioned-counter (Design 2) reservation paths
-behind one HTTP contract; switch at runtime per request via `X-Design`, or set the
-default with `PGSKIP_DESIGN`.
+all three reservation paths behind one HTTP contract:
+
+* `single` — Design 1, per-share rows + `SELECT … FOR UPDATE SKIP LOCKED LIMIT K`.
+* `partitioned` — Design 2, N partition counters + multi-partition ring-walk.
+* `single-counter` — Design 3, one offerings row + orders ledger.
+
+Switch at runtime per request via `X-Design`, or set the default with `PGSKIP_DESIGN`.
 
 See `/docs/contract.md` for the API contract and `/docs/db-design-spec.md` for schema
 and protocol details.

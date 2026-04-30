@@ -22,10 +22,16 @@ data:
     # passwords; pgbouncer 1.21+ derives the SCRAM verifier on demand.
 
     pool_mode = transaction
-    max_client_conn = 2000
-    default_pool_size = 50
-    reserve_pool_size = 10
-    reserve_pool_timeout = 3
+    # max_client_conn is the front-door cap (app conns → pgbouncer). With
+    # virtual-thread Tomcat the app fan-out can be very high; size for it.
+    max_client_conn = {{ .Values.pgbouncer.maxClientConn | default 5000 }}
+    # default_pool_size is the back-door cap (pgbouncer → RDS). With 2
+    # pgbouncer pods and default_pool_size=200 we use 400 of RDS's
+    # max_connections (param group raised to 600) — leaves 200 for admin,
+    # auth_user, autovacuum workers, and Performance Insights.
+    default_pool_size = {{ .Values.pgbouncer.defaultPoolSize | default 200 }}
+    reserve_pool_size = {{ .Values.pgbouncer.reservePoolSize | default 50 }}
+    reserve_pool_timeout = 5
 
     max_prepared_statements = 200
     ignore_startup_parameters = extra_float_digits,search_path,application_name,intervalstyle

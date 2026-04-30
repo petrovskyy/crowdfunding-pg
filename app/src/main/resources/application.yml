@@ -2,18 +2,28 @@ server:
   port: 8080
   shutdown: graceful
   tomcat:
+    # With virtual threads enabled below, Tomcat assigns one virtual thread
+    # per request — these are cheap (~1KB stack) so we can have thousands
+    # concurrent. The "threads.max" still applies as a guard but we set it
+    # high enough not to bind. accept-count + max-connections are the real
+    # admission knobs; raise them so a brief DB stall doesn't reject loadgen.
     threads:
-      max: 200
-      min-spare: 20
-    accept-count: 100
-    max-connections: 2000
+      max: 800
+      min-spare: 50
+    accept-count: 2000
+    max-connections: 16000
 
 spring:
   application:
     name: pgskip-app
   threads:
     virtual:
-      enabled: false
+      # Java 21 + Spring Boot 3.3: Tomcat dispatches requests on virtual
+      # threads. JDBC blocking on Hikari pins the carrier briefly (Hikari 5
+      # still uses synchronized internally) but each pin is microseconds —
+      # net effect is far higher concurrency under DB-bound workloads than
+      # a fixed 200-thread pool can deliver.
+      enabled: true
   main:
     banner-mode: off
   flyway:
