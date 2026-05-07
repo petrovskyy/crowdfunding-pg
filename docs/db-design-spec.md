@@ -767,11 +767,39 @@ What we now believe (with calibrated confidence levels):
    distribute LockManager pressure roughly evenly between the SELECT and the UPDATE
    (both transactions take relation locks on `shares`). The split is ~3650:1, not 1:1.
 
-   This **confirms the "`heap_lock_tuple` per-row coordination" hypothesis**: the dominant
-   call site is the heavyweight tuple-lock conditional acquires that `heap_lock_tuple` issues
-   while walking the SKIP LOCKED scan over candidate tuples. The cost scales with rows
-   *scanned* (not rows *locked*), which is `O(concurrency × K)` per query and therefore
-   `O(concurrency² × K)` per second under sustained load.
+   This **confirms the "`heap_lock_tuple` per-row coordination" hypothesis**, but the
+   precise mechanism deserves nailing down because the original framing — "every scanned
+   row hits the lock manager" — is wrong, even though the directional conclusion is right.
+
+   Reading the source path, `heap_lock_tuple` has two branches:
+
+   * **Skip branch** (tuple's xmax is set by another in-progress xact, `LockWaitSkip` policy):
+     return `TM_WouldBlock` immediately. The decision uses `BUFFER_LOCK_SHARE` on the heap
+     page (a buffer LWLock, not LockManager) plus a brief `ProcArrayLock` for the
+     `TransactionIdIsInProgress` check. The 16 LockManager partition LWLocks are **not**
+     touched.
+   * **Acquire branch** (tuple is unlocked, we want to keep it): set `xmax` on the heap
+     tuple header (still on the buffer LWLock), then call `LockTuple` to register a
+     heavyweight `LOCKTAG_TUPLE` entry — and *that* call routes through one of the 16
+     LockManager partition LWLocks. So each successful acquire is one LockManager touch.
+
+   Per query that's K LockManager touches (the rows we actually keep), not 1.42M (the
+   rows we scanned). What makes those K touches dominate the wait profile is concurrency
+   × K hitting only 16 partitions: at K=5000, 50 backends, 500 qps, the system is
+   issuing ~2.5M `LOCKTAG_TUPLE` acquisitions per second. Hashed into 16 partitions that
+   means ~156k acquires/sec/partition — well within an LWLock's uncontended capacity, but
+   under bursty arrival patterns several backends collide on the same partition LWLock
+   and queue. `pg_wait_sampling` records those waits exclusively because the skip path
+   is CPU-only (no waits to sample).
+
+   The compound cost is therefore:
+     * **Wall-time cost** of skipping: `O(concurrency × K)` per query — visible as latency,
+       invisible to wait sampling.
+     * **LockManager wait cost** of acquiring: `O(K × concurrency_on_same_partition)` per
+       query — visible to wait sampling, dominates the profile.
+
+   Both grow with `concurrency × K`. Queue-pattern workloads (K=1) keep both small; large-K
+   inventory workloads blow up both.
 
    **Phase 1 follow-up — RDS limitation discovered 2026-04-28.** RDS Postgres (and Aurora
    Postgres) do **not** allow `pg_wait_sampling` in `shared_preload_libraries`. The
@@ -809,9 +837,12 @@ What we now believe (with calibrated confidence levels):
 5. **Confirmed.** SKIP LOCKED's *internal logic* works exactly as advertised — locked rows are
    skipped, no waits accumulate on them. What was missed in the original spec is the
    **scan-amplification cost**: SKIP LOCKED still has to *traverse* the index past every
-   locked row to find unlocked ones. With 1.42M locked rows in our scan, the scan itself costs
-   ~1.4M page accesses and tuple-lock-table inspections — easily exceeding any per-query
-   timeout at high K. The scan cost grows as O(concurrency × K).
+   locked row to find unlocked ones. With 1.42M locked rows in our scan, the scan itself
+   costs ~1.4M index page traversals + heap-tuple header reads (each a buffer LWLock +
+   a brief ProcArray check, no LockManager involvement). At high K and high concurrency
+   that purely-CPU cost easily exceeds the per-query timeout. The scan cost grows as
+   `O(concurrency × K)` and shows up as wall-clock latency, not as a wait event in
+   `pg_wait_sampling`.
 
 #### Updated rps ceiling model
 

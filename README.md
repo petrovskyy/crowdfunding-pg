@@ -57,15 +57,37 @@ There are two test environments:
 | Phase 1 | RDS db.r6i.2xl | 300 | 750 | ~41 orders/sec | `LWLock:LockManager` |
 
 The bottleneck is **not** WAL bandwidth (we measured 39.5 MB/s, well under
-gp3's 500 MB/s ceiling). It's **`heap_lock_tuple` per-tuple coordination
-through Postgres's 16 fixed lock-table partitions** under high concurrency.
-This was confirmed with both `pg_wait_sampling_profile` (Phase 0) and
-Performance Insights (Phase 1):
+gp3's 500 MB/s ceiling). It's **contention on Postgres's 16 fixed lock-table
+partitions during the per-tuple lock acquires that `heap_lock_tuple` issues
+on the rows the SELECT actually keeps**, not the rows it skips. Confirmed via
+`pg_wait_sampling_profile` (Phase 0) and Performance Insights (Phase 1):
 
 > 99.97% of `LWLock:LockManager` waits attribute to a single SQL —
 > `SELECT id FROM shares WHERE state=$1 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $K`.
 
-This finding refines the spec's original prediction (which had attributed the
+The mechanism is two-sided and easy to misread:
+
+- **The SKIP path is lock-manager-free.** When `heap_lock_tuple` finds a
+  tuple's xmax already set by another in-progress xact, it returns
+  immediately under `LockWaitSkip`. That decision uses a `BUFFER_LOCK_SHARE`
+  on the heap page plus a brief `ProcArrayLock` to test xact liveness —
+  it does **not** touch the LockManager partitions. So the 1.42M-tuple scan
+  trace is overwhelmingly CPU + buffer-cache work and shows up as wall time,
+  not as a wait event.
+- **The ACQUIRE path is what lights up the lock manager.** For each of the K
+  rows the scan keeps, `heap_lock_tuple` registers a heavyweight
+  `LOCKTAG_TUPLE` through one of the 16 partition LWLocks. Under our
+  K=5000, 50-backend, 500-rps load, that's ~2.5M LockManager acquisitions
+  per second hashed into 16 slots — collisions are guaranteed, partition
+  LWLocks queue, and `pg_wait_sampling` records exclusively those waits
+  because they're the only thing the backend is *waiting* on.
+
+So scan-amplification (`O(concurrency × K)` per query) and lock-manager
+contention (`O(K × concurrency_on_same_partition)` per query) compound,
+but they show up in different observability signals: the scan cost is wall
+time, the LockManager cost is the wait profile.
+
+This refines the spec's original prediction (which had attributed the
 failure to WAL write-amplification). Both bottlenecks are real, but on
 commodity gp3 storage the lock-manager bites first.
 
